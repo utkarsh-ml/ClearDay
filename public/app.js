@@ -52,17 +52,35 @@ async function api(url, options) {
 }
 
 /* ---------------- status ---------------- */
+function displayGuideStatus(status, provider, model) {
+  const active = status === 'active';
+  const configured = status === 'configured';
+  const rules = !active && !configured;
+  const pill = $('#modePill');
+  const badge = $('#guideBadge');
+  if (pill) {
+    pill.textContent = rules ? 'Rules-based guide' : `${provider || 'AI'} guide${configured ? ' configured' : ' active'}`;
+    pill.classList.toggle('rules', rules);
+  }
+  if (badge) {
+    badge.textContent = rules ? 'Rules-based' : `${provider || 'AI'} guide`;
+    badge.classList.toggle('ai', !rules);
+  }
+  const detail = $('#guideProvider');
+  if (detail) {
+    detail.textContent = rules ? 'Current answer mode: rules-based (AI unavailable)' : `${active ? 'Active provider' : 'Configured provider'}: ${provider || 'AI'}${model ? ` (${model})` : ''}`;
+    detail.hidden = false;
+  }
+  const sub = $('#guideSub');
+  if (sub) sub.textContent = rules
+    ? 'AI model unavailable - answers use transparent rules, your plan and sourced guidance.'
+    : 'Conversational AI answers grounded in your reading, preferences and sourced guidance.';
+}
+
 async function loadStatus() {
   try {
     const health = await api('/api/health');
-    const pill = $('#modePill');
-    if (health.llm?.enabled) {
-      pill.textContent = /gemini/i.test(health.llm.provider || '') ? 'Gemini AI guide ready' : 'AI guide available';
-      pill.classList.remove('rules');
-    } else {
-      pill.textContent = 'Rules-based guide';
-      pill.classList.add('rules');
-    }
+    displayGuideStatus(health.llm?.status || (health.llm?.enabled ? 'configured' : 'rules'), health.llm?.provider, health.llm?.model);
   } catch {
     $('#modePill').textContent = 'Guide status unknown';
   }
@@ -295,7 +313,7 @@ async function submitPlan(source) {
     if (locationLookup && plan.air.source === 'offline-estimate') {
       throw new Error('Current air data is unavailable for ' + area + '.');
     }
-    const newConversation = !state.plan || state.plan.air.city !== plan.air.city || state.plan.air.source !== plan.air.source || state.plan.air.aqi !== plan.air.aqi;
+    const newConversation = state.token !== plan.token;
     if (newConversation || plan.planUnavailable) {
       $('#chatLog').replaceChildren();
       bubble('Ask about this reading or the actions in your plan.', 'bot');
@@ -473,24 +491,7 @@ function renderSuggestions(items = SUGGESTIONS) {
 }
 
 function renderGuide(plan) {
-  const badge = $('#guideBadge');
-  badge.textContent = plan.meta.llmAvailable
-    ? (/gemini/i.test(plan.meta.llmProvider || '') ? 'Gemini AI guide' : 'AI guide')
-    : 'Rules-based';
-  badge.classList.toggle('ai', Boolean(plan.meta.llmAvailable));
-  const providerEl = $('#guideProvider');
-  if (providerEl) {
-    if (plan.meta.llmAvailable && plan.meta.llmProvider) {
-      providerEl.textContent = `Provider: ${plan.meta.llmProvider}${plan.meta.llmModel ? ` (${plan.meta.llmModel})` : ''}`;
-      providerEl.hidden = false;
-    } else {
-      providerEl.textContent = '';
-      providerEl.hidden = true;
-    }
-  }
-  $('#guideSub').textContent = plan.meta.llmAvailable
-    ? 'Conversational AI answers grounded in today’s reading, your preferences and the sources shown on each action.'
-    : 'AI model unavailable — answers use transparent rules, your plan and sourced guidance.';
+  displayGuideStatus(plan.meta.llmStatus || (plan.meta.llmAvailable ? 'configured' : 'rules'), plan.meta.llmProvider, plan.meta.llmModel);
   renderSuggestions(SUGGESTIONS);
 }
 
@@ -503,6 +504,7 @@ function bubble(text, who) {
   return el;
 }
 
+let pendingGuideToken = null;
 $('#askForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const input = $('#askInput');
@@ -510,6 +512,8 @@ $('#askForm').addEventListener('submit', async (e) => {
   if (!question) return;
   if (!state.token) return toast('Set a reading first, then ask a question.');
   const token = state.token;
+  if (pendingGuideToken === token) return;
+  pendingGuideToken = token;
   bubble(question, 'user');
   input.value = '';
   const pending = bubble('Thinking…', 'bot');
@@ -518,11 +522,12 @@ $('#askForm').addEventListener('submit', async (e) => {
   try {
     const answer = await api('/api/ask', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: state.token, question }),
+      body: JSON.stringify({ token, question }),
     });
     pending.remove();
     if (token !== state.token) return;
     if (answer.label) bubble(answer.label, 'label');
+    displayGuideStatus(answer.source === 'genai' ? 'active' : 'rules', answer.provider, answer.model);
     bubble(answer.answer, 'bot');
     if (Array.isArray(answer.followUps) && answer.followUps.length) {
       renderSuggestions(answer.followUps);
@@ -531,6 +536,7 @@ $('#askForm').addEventListener('submit', async (e) => {
     pending.remove();
     if (token === state.token) bubble(error.message, 'error');
   } finally {
+    if (pendingGuideToken === token) pendingGuideToken = null;
     if (token === state.token) $('#askBtn').disabled = false;
   }
 });

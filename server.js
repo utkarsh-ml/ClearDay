@@ -11,11 +11,12 @@ import { createPlan, answerQuestion } from './lib/plan.js';
 import { presentAir } from './lib/dayplan.js';
 import { estimateAvoidedCO2 } from './lib/calc.js';
 import { llmInfo } from './lib/llm.js';
+import { createConversation, conversationSummary, recordTurn } from './lib/conversation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const PORT = Number(process.env.PORT || 4000);
-const HOST = process.env.HOST || '0.0.0.0';
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || '127.0.0.1';
 const PLAN_TTL_MS = 2 * 60 * 60 * 1000;
 
 const MIME = {
@@ -63,7 +64,7 @@ function prunePlans(now = Date.now()) {
 function storePlan(plan) {
   prunePlans();
   const token = randomUUID();
-  planStore.set(token, { plan, at: Date.now(), history: [] });
+  planStore.set(token, { plan, at: Date.now(), conversation: createConversation(), answering: false });
   if (planStore.size > 200) planStore.delete(planStore.keys().next().value);
   return token;
 }
@@ -224,7 +225,7 @@ async function serveStatic(req, res, pathname) {
   }
 }
 
-const server = http.createServer(async (req, res) => {
+export async function handleRequest(req, res) {
   try {
     const hostHeader = String(req.headers.host || 'localhost');
     if (!/^[A-Za-z0-9.\-:[\]]+$/.test(hostHeader)) {
@@ -313,17 +314,19 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/ask' && req.method === 'POST') {
       if (!allowRequest(req, 'ask', 20)) return json(res, 429, { error: 'Too many guide questions. Please wait a minute and try again.' });
       const body = await readBody(req);
-      const question = String(body.question || '').trim().slice(0, 600);
+      const question = typeof body.question === 'string' ? body.question.trim().slice(0, 600) : '';
       if (!question) return json(res, 400, { error: 'Ask a question first.' });
       const entry = getPlanEntry(String(body.token || ''));
       if (!entry) return json(res, 410, { error: 'This plan has expired. Generate a new one and try again.' });
-      const reply = await answerQuestion(question, entry.plan, entry.history);
-      entry.history.push(
-        { role: 'user', content: question },
-        { role: 'assistant', content: reply.answer },
-      );
-      if (entry.history.length > 10) entry.history = entry.history.slice(-10);
-      return json(res, 200, reply);
+      if (entry.answering) return json(res, 409, { error: 'A guide answer is already in progress for this plan.' });
+      entry.answering = true;
+      try {
+        const reply = await answerQuestion(question, entry.plan, entry.conversation.history, conversationSummary(entry.conversation));
+        recordTurn(entry.conversation, question, reply.answer);
+        return json(res, 200, reply);
+      } finally {
+        entry.answering = false;
+      }
     }
 
     if (['/shared/calc.js', '/shared/standards.js'].includes(pathname) && (req.method === 'GET' || req.method === 'HEAD')) {
@@ -346,9 +349,13 @@ const server = http.createServer(async (req, res) => {
     console.error('[server error]', error?.message || 'Unexpected error');
     return json(res, 500, { error: 'Something went wrong while processing that request.' });
   }
-});
+}
 
-server.listen(PORT, HOST, () => {
-  console.log(`ClearDay running at http://${HOST}:${PORT}`);
-  console.log(`AI guide: ${llmInfo.enabled ? `enabled (${llmInfo.provider}: ${llmInfo.model})` : 'not configured — using rules-based guide'}`);
-});
+// Importing the handler for deterministic tests does not open a listening socket.
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const server = http.createServer(handleRequest);
+  server.listen(PORT, HOST, () => {
+    console.log(`ClearDay running at http://${HOST}:${PORT}`);
+    console.log(`AI guide: ${llmInfo.enabled ? `enabled (${llmInfo.provider}: ${llmInfo.model})` : 'not configured - using rules-based guide'}`);
+  });
+}

@@ -109,7 +109,7 @@ async function spawnServer({ port = PORT, env = {} } = {}) {
     env: {
       ...process.env,
       PORT: String(port),
-      LLM_API_KEY: '', OPENAI_API_KEY: '', ARK_API_KEY: '', GEMINI_API_KEY: '', LLM_PROVIDER: '',
+      LLM_API_KEY: '', OPENAI_API_KEY: '', ARK_API_KEY: '', GEMINI_API_KEY: '', GROQ_API_KEY: '', OPENROUTER_API_KEY: '', LLM_PROVIDER: '', LLM_PROVIDER_ORDER: '',
       ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -245,7 +245,7 @@ test('Gemini provider is auto-detected from GEMINI_API_KEY and falls back to rul
   const health = await (await fetch(`${base}/api/health`)).json();
   assert.equal(health.llm.enabled, true);
   assert.equal(health.llm.provider, 'Gemini (Google AI Studio)');
-  assert.equal(health.llm.model, 'gemini-2.5-flash');
+  assert.equal(health.llm.model, 'gemini-flash-lite-latest');
 
   const plan = await post(base, '/api/plan', { example: true, profile: personas.walker });
   const answer = await post(base, '/api/ask', {
